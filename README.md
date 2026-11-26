@@ -8,6 +8,37 @@ the FPGA and the glitch.
 The paper's version runs on SiFive's Freedom Metal. Spike has no peripherals, so here the console goes
 through Spike's HTIF and the PMP is driven with plain CSR writes
 
+## Setup
+
+```
+git clone https://github.com/aavilezb/tee-poc.git
+cd tee-poc
+```
+
+You need `riscv64-unknown-elf-gcc` and Spike. Built and run on Ubuntu 26.04 with
+gcc-riscv64-unknown-elf 14.2.0, if something fails on another version check the package names first.
+
+```
+sudo apt install gcc-riscv64-unknown-elf device-tree-compiler libboost-regex-dev libboost-system-dev build-essential git
+
+git clone --recursive https://github.com/riscv-software-src/riscv-isa-sim.git
+cd riscv-isa-sim && mkdir build && cd build
+../configure --prefix=$HOME/spike
+make -j$(nproc) && make install
+export PATH=$HOME/spike/bin:$PATH
+cd ~/tee-poc
+```
+
+## Build and run
+
+```
+make all
+make run # baseline, should pass and exit 0
+make run-attack # lock skipped, should also pass
+```
+
+If spike isn't on your PATH, pass it with `make run SPIKE=/path/to/spike`
+
 ## What it does
 
 The victim runs first with access to the key, encrypts a block, and returns through the monitor. On
