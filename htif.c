@@ -5,7 +5,8 @@ volatile uint64_t fromhost __attribute__((section(".htif"), aligned(8)));
 
 static void tohost_write(uint64_t v){
   while(tohost != 0) fromhost = 0;
-  // hi word first so spike never catches a half-written packet
+  // two 32-bit stores, hi word first to shrink the window where spike could see
+  // a half-written value, not atomic on rv32 but ok for this sim
   volatile uint32_t *w = (volatile uint32_t *)&tohost;
   w[1] = (uint32_t)(v >> 32);
   w[0] = (uint32_t)v;

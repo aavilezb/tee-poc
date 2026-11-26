@@ -1,6 +1,10 @@
 .section .text.init
 .global _start
 _start:
+.option push
+.option norelax
+  la gp, __global_pointer$
+.option pop
   la sp, _m_stack_top
   la t0, __bss_start
   la t1, __bss_end
@@ -22,6 +26,8 @@ trap_vector:
   la sp, _m_stack_top
   csrr a0, mcause
   csrr a1, mepc
+  csrr a2, mtval
+  csrr a3, mstatus
   call monitor_trap
 4:
   j 4b
