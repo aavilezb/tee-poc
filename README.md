@@ -48,7 +48,7 @@ standing in for the glitch.
 ### Jump Address Mask
 Jump address mask is a countermeasure to the clock glitch by making the app call dependent to the PMP configuration.
 During build, the expected PMP configuration settings are used to mask the app entry point. During execution, masked address
-is unmasked with live PMP configuration. This dependency requires the app authority to match the expected, making skipping
+is unmasked with live PMP configuration. This dependency requires the app authorization to match the expected, making skipping
 ineffective.  
 
 Baseline:
