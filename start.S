@@ -41,3 +41,19 @@ launch_user:
   csrw mepc, a0
   la sp, _u_stack_top
   mret
+
+#ifdef JAM_ENABLE
+#include "pmp_config.h"
+
+.global jam_victim_mask, jam_attacker_mask
+.equ jam_victim_mask, PMP_CFG_VICTIM
+.equ jam_attacker_mask, PMP_CFG_ATTACKER
+
+.section .jam,"a",@progbits
+.balign 4
+.global jam_victim_entry, jam_attacker_entry
+jam_victim_entry:
+  .word jam_victim_masked
+jam_attacker_entry:
+  .word jam_attacker_masked
+#endif

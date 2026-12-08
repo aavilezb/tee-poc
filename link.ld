@@ -18,6 +18,10 @@ SECTIONS {
     *(.srodata .srodata.*)
   } > RAM
 
+  .jam : {
+    KEEP(*(.jam))
+  } > RAM
+
   .data : {
     . = ALIGN(8);
     PROVIDE(__global_pointer$ = . + 0x800);
