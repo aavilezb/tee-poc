@@ -45,6 +45,12 @@ The victim runs first with access to the key, encrypts a block, and returns thro
 that return the monitor locks the region and then runs the attacker. The attack build skips the lock,
 standing in for the glitch.
 
+### Jump Address Mask
+Jump address mask is a countermeasure to the clock glitch by making the app call dependent to the PMP configuration.
+During build, the expected PMP configuration settings are used to mask the app entry point. During execution, masked address
+is unmasked with live PMP configuration. This dependency requires the app authority to match the expected, making skipping
+ineffective.  
+
 Baseline:
 
 ```
@@ -63,6 +69,13 @@ monitor: attack mode, re-lock csrc skipped
 monitor: attacker not blocked, dump = 2b7e151628aed2a6abf7158809cf4f3c
 ```
 
+JAM build should have same result with baseline
+
+JAM build with attack last line becomes:
+```
+JAM rejected app entry: pmpcfg0 mismatch!
+```
+
 The run checks itself and exits nonzero on failure. The victim's ciphertext is compared against the
 FIPS-197 vector, and the attacker's trap has to be a U-mode load access fault (`mcause` 5) with
 `mtval` inside the key region. The 0xff dump is just filler the monitor writes after the fault.
@@ -73,8 +86,10 @@ You need `riscv64-unknown-elf-gcc` and Spike on your PATH.
 
 ```
 make all
-make run          # baseline, should pass and exit 0
-make run-attack   # lock skipped, should also pass
+make run            # baseline, should pass and exit 0
+make run-attack     # lock skipped, should also pass
+make run-jam        # jam enalbed, should pass
+make run-jam-attack # jam enabled, lock skipped, should pass
 ```
 
 If spike isn't on your PATH, pass it with `make run SPIKE=/path/to/spike`.
