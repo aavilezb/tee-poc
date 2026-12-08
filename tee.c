@@ -1,9 +1,15 @@
 #include <stdint.h>
+#include "pmp_config.h"
+
+#ifdef JAM_ENABLE
+#include "jam.h"
+extern const uint32_t jam_victim_entry, jam_attacker_entry;
+#endif
 
 void print(const char *s);
 void print_hex(const unsigned char *b, int n);
 void print_hex_word(unsigned long w);
-void htif_exit(int code);
+void htif_exit(int code) __attribute__((noreturn));
 void launch_user(void (*entry)(void)) __attribute__((noreturn));
 void aes128_encrypt(const unsigned char *key, const unsigned char *in, unsigned char *out);
 
@@ -39,11 +45,6 @@ static void fail(const char *why){
   print("\n");
 }
 
-#define PMP_NAPOT (3u << 3)
-#define PMP_R 1u
-#define PMP_W 2u
-#define PMP_X 4u
-
 static unsigned long napot(unsigned long base, unsigned long size){
   return (base >> 2) | ((size / 2 - 1) >> 2);
 }
@@ -53,13 +54,27 @@ static unsigned long napot(unsigned long base, unsigned long size){
 static void pmp_init(void){
   asm volatile("csrw pmpaddr0, %0" :: "r"(napot((unsigned long)_secret_start, SECRET_SIZE)) : "memory");
   asm volatile("csrw pmpaddr1, %0" :: "r"(napot(RAM_BASE, RAM_SIZE)) : "memory");
-  unsigned long cfg0 = PMP_NAPOT | PMP_R;
-  unsigned long cfg1 = PMP_NAPOT | PMP_R | PMP_W | PMP_X;
-  asm volatile("csrw pmpcfg0, %0" :: "r"((cfg1 << 8) | cfg0) : "memory");
+  asm volatile("csrw pmpcfg0, %0" :: "r"(PMP_CFG_VICTIM) : "memory");
 }
 
 // switching method: toggle entry0's R bit. the csrc is what the glitch skips
 static inline void pmp_lock_secret(void){ asm volatile("csrc pmpcfg0, %0" :: "r"(PMP_R) : "memory"); }
+
+#ifdef JAM_ENABLE
+static void launch_app(uint32_t masked_addr, uint32_t expected_pmpcfg0) __attribute__((noreturn));
+static void launch_app(uint32_t masked_addr, uint32_t expected_pmpcfg0){
+  uint32_t live_pmpcfg0;
+  asm volatile("csrr %0, pmpcfg0" : "=r"(live_pmpcfg0) :: "memory");
+  uint32_t next_pc = jam_unmask(masked_addr, live_pmpcfg0);
+  // Keep the CSR-dependent address calculation when optimizing the check.
+  asm volatile("" : "+r"(next_pc));
+  if(live_pmpcfg0 != expected_pmpcfg0){
+    print("JAM rejected app entry: pmpcfg0 mismatch!\n");
+    htif_exit(0);
+  }
+  launch_user((void (*)(void))(uintptr_t)next_pc);
+}
+#endif
 
 // victim: aes-encrypt a block with the protected key, like app2 in the paper
 void victim_main(void){
@@ -148,7 +163,11 @@ void monitor_trap(unsigned long cause, unsigned long epc, unsigned long tval, un
 #else
     print("monitor: attack mode, re-lock csrc skipped\n");
 #endif
+#ifdef JAM_ENABLE
+    launch_app(jam_attacker_entry, PMP_CFG_ATTACKER);
+#else
     launch_user(attacker_main);
+#endif
   }
   after_attacker(cause, epc, tval, mpp);
   print("monitor: done\n");
@@ -163,5 +182,9 @@ void monitor_main(void){
   print("\n");
   stage = STAGE_VICTIM;
   print("monitor: secret readable, launching victim\n");
+#ifdef JAM_ENABLE
+  launch_app(jam_victim_entry, PMP_CFG_VICTIM);
+#else
   launch_user(victim_main);
+#endif
 }
