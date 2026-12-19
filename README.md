@@ -22,7 +22,7 @@ For the results, see `docs/`.
 | `builds/` | Ready-to-flash `.mcs` files (bitstream + firmware) and the bitstream `.bit` |
 | `multizone-fpga/` | Our changes to [hex-five/multizone-fpga](https://github.com/hex-five/multizone-fpga): Husky clock and reset inputs |
 | `chipwhisperer/` | Husky notebooks and the two overnight sweep scripts |
-| `docs/` | Presentation (`presentation.pdf`) and report (`report.tex`, USENIX template) |
+| `docs/` | Presentation (`presentation.pdf`) and final report (`Write_up.pdf`) |
 
 ## Builds (`builds/`)
 
