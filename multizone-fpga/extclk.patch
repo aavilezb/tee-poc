@@ -1,0 +1,87 @@
+diff --git a/fpga-shells/src/main/scala/shell/xilinx/ArtyShell.scala b/fpga-shells/src/main/scala/shell/xilinx/ArtyShell.scala
+index 819c3c6..a89b71c 100644
+--- a/fpga-shells/src/main/scala/shell/xilinx/ArtyShell.scala
++++ b/fpga-shells/src/main/scala/shell/xilinx/ArtyShell.scala
+@@ -30,6 +30,7 @@ abstract class ArtyShell(implicit val p: Parameters) extends RawModule {
+   // Clock & Reset
+   val CLK100MHZ    = IO(Input(Clock()))
+   val ck_rst       = IO(Input(Bool()))
++  val husky_rst_n  = IO(Input(Bool()))   // Husky nRST, active low (JB pin 1)
+ 
+   // Green LEDs
+   val led_0        = IO(Analog(1.W))
+@@ -169,7 +170,7 @@ abstract class ArtyShell(implicit val p: Parameters) extends RawModule {
+   val ip_reset_sys = Module(new reset_sys())
+ 
+   ip_reset_sys.io.slowest_sync_clk := clock_8MHz
+-  ip_reset_sys.io.ext_reset_in     := ck_rst & SRST_n
++  ip_reset_sys.io.ext_reset_in     := ck_rst & SRST_n & husky_rst_n
+   ip_reset_sys.io.aux_reset_in     := true.B
+   ip_reset_sys.io.mb_debug_sys_rst := dut_ndreset
+   ip_reset_sys.io.dcm_locked       := mmcm_locked
+diff --git a/fpga-shells/xilinx/arty_a7_100/constraints/arty-master.xdc b/fpga-shells/xilinx/arty_a7_100/constraints/arty-master.xdc
+index 2d95067..46901e5 100644
+--- a/fpga-shells/xilinx/arty_a7_100/constraints/arty-master.xdc
++++ b/fpga-shells/xilinx/arty_a7_100/constraints/arty-master.xdc
+@@ -9,6 +9,8 @@
+ set_property -dict { PACKAGE_PIN E3    IOSTANDARD LVCMOS33 } [get_ports { CLK100MHZ }]; #IO_L12P_T1_MRCC_35 Sch=gclk[100]
+ create_clock -add -name sys_clk_pin -period 10.00 -waveform {0 5} [get_ports {CLK100MHZ}];
+ create_clock -add -name JTCK        -period 100   -waveform {0 50} [get_ports {jd_2}];
++##HUSKY CLOCK SIGNAL
++create_clock -add -name husky_clk_pin -period 15.385 -waveform {0 7.692} [get_ports {husky_clk}];
+ 
+ ##Switches
+ 
+@@ -60,8 +62,10 @@ set_property -dict { PACKAGE_PIN K16   IOSTANDARD LVCMOS33 } [get_ports { ja_7 }
+ ##Pmod Header JB
+ 
+ #set_property -dict { PACKAGE_PIN E15   IOSTANDARD LVCMOS33 } [get_ports { jb_0 }]; #IO_L11P_T1_SRCC_15 Sch=jb_p[1]
++set_property -dict { PACKAGE_PIN E15   IOSTANDARD LVCMOS33   PULLUP true } [get_ports { husky_rst_n }]; #IO_L11P_T1_SRCC_15 Sch=jb_p[1], used as husky_rst_n
+ #set_property -dict { PACKAGE_PIN E16   IOSTANDARD LVCMOS33 } [get_ports { jb_1 }]; #IO_L11N_T1_SRCC_15 Sch=jb_n[1]
+ #set_property -dict { PACKAGE_PIN D15   IOSTANDARD LVCMOS33 } [get_ports { jb_2 }]; #IO_L12P_T1_MRCC_15 Sch=jb_p[2]
++set_property -dict { PACKAGE_PIN D15   IOSTANDARD LVCMOS33   PULLDOWN true } [get_ports { husky_clk }]; #IO_L12P_T1_MRCC_15 Sch=jb_p[2], used as husky_clk
+ #set_property -dict { PACKAGE_PIN C15   IOSTANDARD LVCMOS33 } [get_ports { jb_3 }]; #IO_L12N_T1_MRCC_15 Sch=jb_n[2]
+ #set_property -dict { PACKAGE_PIN J17   IOSTANDARD LVCMOS33 } [get_ports { jb_4 }]; #IO_L23P_T3_FOE_B_15 Sch=jb_p[3]
+ #set_property -dict { PACKAGE_PIN J18   IOSTANDARD LVCMOS33 } [get_ports { jb_5 }]; #IO_L23N_T3_FWE_B_15 Sch=jb_n[3]
+@@ -234,7 +238,9 @@ set_property -dict { PACKAGE_PIN M14   IOSTANDARD LVCMOS33  IOB TRUE  PULLUP TRU
+ #set_property -dict { PACKAGE_PIN A16   IOSTANDARD LVCMOS33     } [get_ports { isns0v95_n }]; #IO_L8N_T1_AD10N_15 Sch=ad_n[10]
+ #set_property -dict { PACKAGE_PIN A15   IOSTANDARD LVCMOS33     } [get_ports { isns0v95_p }]; #IO_L8P_T1_AD10P_15 Sch=ad_p[10]
+ 
++#Top for Husky clocks
+ set_clock_groups -asynchronous \
++  -group [get_clocks -include_generated_clocks -of_objects [get_ports husky_clk]] \
+   -group [get_clocks -include_generated_clocks -of_objects [get_ports jd_2]] \
+   -group [get_clocks -include_generated_clocks -of_objects [get_ports eth_rx_clk]] \
+   -group [get_clocks -include_generated_clocks -of_objects [get_ports eth_tx_clk]] \
+diff --git a/src/main/scala/x300artydevkit/FPGAChip.scala b/src/main/scala/x300artydevkit/FPGAChip.scala
+index c739652..1ac0be8 100644
+--- a/src/main/scala/x300artydevkit/FPGAChip.scala
++++ b/src/main/scala/x300artydevkit/FPGAChip.scala
+@@ -21,6 +21,13 @@ import sifive.fpgashells.ip.xilinx.{IBUFG, IBUF, IOBUF, PULLUP, PowerOnResetFPGA
+ 
+ class X300ArtyDevKitFPGAChip(implicit override val p: Parameters) extends ArtyShell {
+ 
++  //-----------------------------------------------------------------------
++  // Added Husky clock input (Pmod JB pin 3 = FPGA pin D15, set in the XDC)
++  //-----------------------------------------------------------------------
++  //val husky_clk   = IO(Input(Clock()))   // new top-level FPGA pin
++  val husky_clk   = IO(chisel3.Input(Clock()))   // new top-level FPGA pin
++  val clock_husky = IBUFG(husky_clk)     // clock input buffer
++
+   //-----------------------------------------------------------------------
+   // Clock divider
+   //-----------------------------------------------------------------------
+@@ -34,7 +41,12 @@ class X300ArtyDevKitFPGAChip(implicit override val p: Parameters) extends ArtySh
+     slow_clock := clockToggleReg
+   }
+ 
+-  withClockAndReset(clock_65MHz, ck_rst) {
++  
++
++
++ //Changing it to accept clock from husky_clk
++  withClockAndReset(clock_husky, ck_rst) {  
++  //withClockAndReset(clock_65MHz, ck_rst) {
+     //-----------------------------------------------------------------------
+     // DUT
+     //-----------------------------------------------------------------------

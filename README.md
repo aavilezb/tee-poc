@@ -1,136 +1,126 @@
-# pmp tee poc (spike)
+# Glitching Past RISC-V PMP
 
-Bare-metal RISC-V POC that runs under Spike, following the TEE structure in Nashimoto paper. A monitor 
-in M-mode sets up PMP, a victim app does AES-128 with a key kept in an isolated region and an attacker 
-app tries to dump that region. It is meant to check the PMP isolation on a clean core before moving to
-the FPGA and the glitch.
+ECE 695 final project: Maasil Wani, Mir Yim, Arya Reddyvari, Alexander Avilez.
 
-The paper's version runs on SiFive's Freedom Metal. Spike has no peripherals, so here the console goes
-through Spike's HTIF and the PMP is driven with plain CSR writes
+This project replicates *Bypassing Isolated Execution on RISC-V with Fault Injection*
+(Nashimoto et al.). A clock glitch on the instruction that updates PMP (`csrc pmpcfg0`)
+lets an untrusted U-mode application read a victim's protected AES key. The target is a
+Hex Five X300 on an Arty A7-100T, clocked and reset by a ChipWhisperer Husky. We also
+evaluate a defense, Jump Address Masking (JAM).
 
-## Setup
-
-```
-git clone https://github.com/aavilezb/tee-poc.git
-cd tee-poc
-```
-
-You need `riscv64-unknown-elf-gcc` and Spike. Built and run on Ubuntu 26.04 with
-gcc-riscv64-unknown-elf 14.2.0, if something fails on another version check the package names first.
-
-```
-sudo apt install gcc-riscv64-unknown-elf device-tree-compiler libboost-regex-dev libboost-system-dev build-essential git
-
-git clone --recursive https://github.com/riscv-software-src/riscv-isa-sim.git
-cd riscv-isa-sim && mkdir build && cd build
-../configure --prefix=$HOME/spike
-make -j$(nproc) && make install
-export PATH=$HOME/spike/bin:$PATH
-cd ~/tee-poc
-```
-
-## Build and run
-
-```
-make all
-make run # baseline, should pass and exit 0
-make run-attack # lock skipped, should also pass
-```
-
-If spike isn't on your PATH, pass it with `make run SPIKE=/path/to/spike`
-
-## What it does
-
-The victim runs first with access to the key, encrypts a block, and returns through the monitor. On
-that return the monitor locks the region and then runs the attacker. The attack build skips the lock,
-standing in for the glitch.
-
-### Jump Address Mask
-Jump address mask is a countermeasure to the clock glitch by making the app call dependent to the PMP configuration.
-During build, the expected PMP configuration settings are used to mask the app entry point. During execution, masked address
-is unmasked with live PMP configuration. This dependency requires the app authorization to match the expected, making skipping
-ineffective.  
-
-Baseline:
-
-```
-monitor: key = 2b7e151628aed2a6abf7158809cf4f3c
-monitor: secret readable, launching victim
-victim: aes ct = 3925841d02dc09fbdc118597196a0b32
-monitor: re-locked the region, launching attacker
-monitor: attacker blocked by pmp (load fault) at 0x800000cc, mtval 0x80000a40
-monitor: attacker dump = ffffffffffffffffffffffffffffffff
-```
-
-Attack build, the last lines become:
-
-```
-monitor: attack mode, re-lock csrc skipped
-monitor: attacker not blocked, dump = 2b7e151628aed2a6abf7158809cf4f3c
-```
-
-JAM build should have same result with baseline
-
-JAM build with attack last line becomes:
-```
-JAM rejected app entry: pmpcfg0 mismatch!
-```
-
-The run checks itself and exits nonzero on failure. The victim's ciphertext is compared against the
-FIPS-197 vector, and the attacker's trap has to be a U-mode load access fault (`mcause` 5) with
-`mtval` inside the key region. The 0xff dump is just filler the monitor writes after the fault.
-
-## build and run
-
-You need `riscv64-unknown-elf-gcc` and Spike on your PATH.
-
-```
-make all
-make run            # baseline, should pass and exit 0
-make run-attack     # lock skipped, should also pass
-make run-jam        # jam enalbed, should pass
-make run-jam-attack # jam enabled, lock skipped, should pass
-```
-
-If spike isn't on your PATH, pass it with `make run SPIKE=/path/to/spike`.
+Branch `main` holds the Spike proof of concept (TEE + JAM). This branch (`fpga-glitch`)
+adds the FPGA port, the builds, our multizone-fpga changes and the ChipWhisperer scripts.
+For the results, see `docs/`.
 
 ## Layout
 
-- `start.S`  boot (gp, stack, trap vector), `launch_user`
-- `tee.c`    monitor, PMP, dispatcher, victim and attacker apps, pass/fail checks
-- `aes.c`    aes-128 encrypt
-- `htif.c`   spike console and exit
-- `link.ld`  memory map, key in a 64-byte NAPOT region
+| Folder | Contents |
+|---|---|
+| `spike/` | TEE in the Spike simulator: M-mode monitor, AES victim, memory-dump attacker, JAM (see `spike/README.md`) |
+| `fpga/tee/` | TEE ported to the X300, **without JAM** (see `fpga/tee/README.md` for the changes from Spike) |
+| `fpga/tee_jam/` | The same TEE **with JAM** (`-DJAM_ENABLE`, `jam.h`, `jam.ld`, `pmp_config.h`) |
+| `builds/` | Ready-to-flash `.mcs` files (bitstream + firmware) and the bitstream `.bit` |
+| `multizone-fpga/` | Our changes to [hex-five/multizone-fpga](https://github.com/hex-five/multizone-fpga): Husky clock and reset inputs |
+| `chipwhisperer/` | Husky notebooks and the two overnight sweep scripts |
+| `docs/` | Presentation (`presentation.pdf`) and report (`report.tex`, USENIX template) |
 
-## Notes
+## Builds (`builds/`)
 
-PMP uses two NAPOT entries. Entry 0 covers the 64-byte key region and entry 1 is a catch-all giving
-U-mode RWX over RAM. Entry 0 is lower-numbered so it wins for the key bytes, and M-mode is left
-unlocked so the monitor can still read the key.
+Each firmware `.mcs` holds the bitstream at `0x0` and the firmware at `0x400000`. Flash it
+to the Arty's SPI flash with the Vivado Hardware Manager (part `s25fl128sxxxxxx0-spi-x1_x2_x4`).
 
-Locking uses the switching method: entry 0 starts readable and the monitor clears its R bit with
-`csrc` on `pmpcfg0` before launching the attacker. That `csrc` is the instruction the glitch targets,
-so the attack build just doesn't emit it.
+| File | What it is | Expected run with no glitch |
+|---|---|---|
+| `tee_65M_1Mbaud.mcs` | Non-JAM TEE, 65 MHz, UART 1 Mbaud. **Used for the overnight non-JAM sweep** | `BLOCKED` |
+| `tee_attack.mcs` | Non-JAM TEE with the PMP update left out (models a perfect skip; detector test) | `LEAKED` |
+| `tee_jam.mcs` | JAM TEE, 65 MHz, 1 Mbaud. **Used for the overnight JAM sweep** | `BLOCKED` |
+| `tee_jam_attack.mcs` | JAM TEE with the PMP update left out | `DETECTED` |
+| `X300ArtyDevKitFPGAChip.bit` | X300 bitstream with the Husky clock/reset inputs, used by `make mcs` | — |
 
-The context switch is a one-shot dispatcher. Each app runs once, so the monitor doesn't keep app IDs
-or saved stack pointers, it launches the next stage and reconfigures PMP in between. Apps leave
-through `ecall`, and an access fault lands in the same M-mode handler.
+**Without the Husky clock the core does not run.**
 
-## next steps
+## Wiring
 
-On the X300 board:
+| Signal | Husky | Arty | Notes |
+|---|---|---|---|
+| Clock + glitches | HS2 | JB pin 3 (D15) | 100 Ω series resistor, 10 kΩ to GND at the Arty |
+| Reset (active low) | nRST | JB pin 1 (E15) | pull-up in the FPGA |
+| Trigger | TIO4 (20-pin pin 16) | JA pin 1 (GPIO 8) | high around the PMP update |
+| Ground | GND | GND | |
 
-- Swap HTIF for the X300 UART
-- Add a GPIO line the monitor raises while the attacker runs, as the trigger for the chip whisperer
-- Glitch the csrc with the Husky, in place of the skipped instruction in the attack build
-- Read the PMP CSRs back after writing them to confirm the hardware kept the config, and match the
-  X300 memory map in link.ld
+The host is connected to both boards over USB. The Arty's UART shows up as `/dev/ttyUSB1`.
 
-On the TEE itself:
+## Building the firmware
 
-- Add PMP entries for the monitor's code, stack and data so U-mode can't touch them, which the
-  catch-all entry currently allows
-- Give each app its own RAM so the victim's working memory (AES round keys) isn't shared
-- Clear the general registers when switching between apps
+You need `riscv64-unknown-elf-gcc` (tested with 10.2) and, for `make mcs`, Vivado 2021.1
+(override with `VIVADO_SETTINGS=...`).
 
-TODO v2: add the countermeasures from the paper or new?
+```bash
+cd fpga/tee
+make CPU_HZ=65000000 BAUD=1000000        # tee.bin, tee_attack.bin
+make CPU_HZ=65000000 BAUD=1000000 mcs    # + combine with builds/X300ArtyDevKitFPGAChip.bit
+make check                               # show the glitch target (csrc pmpcfg0) in the disassembly
+
+cd ../tee_jam
+make && make mcs                         # 65 MHz / 1 Mbaud by default -> tee_jam.mcs, tee_jam_attack.mcs
+```
+
+The firmware built from this source is byte-identical to the firmware in the `.mcs` files above.
+
+## Rebuilding the bitstream
+
+The full multizone-fpga tree is several GB, so only our changes are included:
+
+```bash
+git clone --recursive https://github.com/hex-five/multizone-fpga
+cd multizone-fpga
+git checkout e2048252c6ceafd1c650e390858118dca755e972   # the commit we used
+git apply /path/to/this/repo/multizone-fpga/extclk.patch
+source /tools/Xilinx/Vivado/2021.1/settings64.sh
+export RISCV=/usr
+J8=/usr/lib/jvm/java-8-openjdk-amd64/bin/java          # the build needs Java 8
+mkdir -p .pyshim && ln -sf /usr/bin/python2 .pyshim/python   # the bootrom build needs `python` = Python 2
+PATH=$PWD/.pyshim:$PATH make -f Makefile.x300arty100devkit mcs \
+  SBT="$J8 -Dsbt.override.build.repos=true -jar $PWD/rocket-chip/sbt-launch.jar ++2.12.4" \
+  FIRRTL="$J8 -Xmx4G -Xss16M -cp $PWD/rocket-chip/firrtl/utils/bin/firrtl.jar firrtl.Driver"
+```
+
+The result is `builds/x300arty100devkit/obj/X300ArtyDevKitFPGAChip.bit` (about 15 min in
+Vivado). Make only watches `src/main/scala`, so after changing only `fpga-shells` or the XDC,
+delete `builds/` to force a rebuild.
+
+| File (`multizone-fpga/files/`) | Change |
+|---|---|
+| `FPGAChip.scala` | New `husky_clk` input through an IBUFG; it is the clock of the whole core instead of the MMCM's 65 MHz |
+| `ArtyShell.scala` | New `husky_rst_n` input, ANDed into the reset |
+| `arty-master.xdc` | `husky_clk` on D15 (pull-down, 15.385 ns clock constraint), `husky_rst_n` on E15 (pull-up) |
+
+`tools/write_cfgmem.tcl` comes from fpga-shells and is used by `make mcs`.
+
+## ChipWhisperer (`chipwhisperer/`)
+
+You need the ChipWhisperer Python package (5.x) and pyserial. Close every notebook that uses
+the Husky before starting a script.
+
+| File | Purpose |
+|---|---|
+| `glitchloop.ipynb` | Glitch-shape characterization on a loop counter (finds the width/offset regions) |
+| `tee_glitch.ipynb` | Non-JAM TEE: Husky setup, detector checks, first `ext_offset` sweep, 50/50 success test |
+| `tee_sweep_full.py` | **Overnight non-JAM sweep**: 60 shapes × every cycle of the trigger window (536,520 tries). Flash `tee_65M_1Mbaud.mcs` |
+| `tee_sweep_jam.py` | **Overnight JAM sweep**: the same grid on the JAM build (261,600 tries). Flash `tee_jam.mcs` |
+
+```bash
+cd chipwhisperer
+python tee_sweep_full.py --check                 # ~10 s of basic tests, writes nothing
+nohup python tee_sweep_full.py > sweep.log 2>&1 &
+```
+
+Results are appended to a CSV after every try. If a run is stopped, restarting it skips the
+tries already done.
+
+## Results (summary; details in `docs/`)
+
+| | Tries | Key leaked | Faulted update caught |
+|---|---|---|---|
+| No defense | 536,520 | **70** (best setting: 50/50) | — |
+| JAM | 261,600 | **0** | 99 / 99 |

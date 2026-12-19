@@ -1,1 +1,6 @@
 *.elf
+*.bin
+*.prm
+cpu_hz.stamp
+__pycache__/
+.ipynb_checkpoints/
